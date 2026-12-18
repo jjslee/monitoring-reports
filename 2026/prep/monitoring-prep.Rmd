@@ -65,7 +65,8 @@ con <- giipack::connectMariaDB("admin")
 e <- DBI::dbGetQuery(con, glue::glue("
                                        SELECT ISO3, ECONOMY_NAME,
                                               SUBREG_UN,
-                                              INTREG_UN
+                                              INTREG_UN,
+                                              GIIECON                            ### economies flagged as a potential GII economy
                                        FROM gii.economy_id
                                        WHERE ISO2 != 'WD'
                                       "
@@ -104,7 +105,18 @@ m <- DBI::dbGetQuery(con, glue::glue("
                                      "
                                      )) |> select(-c(INDEX,RANK_LB:DMC)) |> distinct()
 
-giiecon <- unique(m$ISO3)
+
+#### These are the economies that have been in the GII previously
+gii_econ_hist <- DBI::dbGetQuery(con, "
+                                SELECT ISO3 FROM gii.model
+                                UNION
+                                SELECT ISO3 FROM gii.model_hist
+                                ORDER BY ISO3
+                              ") %>% dplyr::pull(ISO3)
+
+#### Economies ranked in last edition
+giiecon_py <- unique(m$ISO3)
+
 pillar_name <- active_idx %>% dplyr::filter(LEVEL_TYPE=="Pillar") %>% 
                dplyr::select(PILLAR,PILLAR_NAME=NAME) %>% distinct()
 subpillar_name <- active_idx %>% dplyr::filter(LEVEL_TYPE=="SubPillar") %>% 
@@ -276,47 +288,49 @@ cutoff_yr <- ref_yr - 10     # 2017: older data set to missing
 
 indicator <- full_index %>% 
   
-  dplyr::mutate(SUBINDEX_NAME = dplyr::if_else(SUBINDEX == "IN", "Inputs", "Outputs"),
-                GIIECON       = dplyr::if_else(ISO3 %in% giiecon, 1, NA_real_)
-                ) %>% 
-  
-  dplyr::left_join(pillar_name, by = "PILLAR") %>% 
-  dplyr::left_join(subpillar_name, by = "SUBPILLAR") %>% 
-  
-  dplyr::left_join(result, by = c("GIIYR", "CODE", "ISO3")) %>% 
-  
-  dplyr::left_join(e, by = "ISO3") %>% 
-  
-  dplyr::mutate(
-    OUTDATED_MISSING = dplyr::if_else(!is.na(DATAYR) & DATAYR < cutoff_yr, 1, NA_real_),
-    VALUE            = dplyr::if_else(!is.na(OUTDATED_MISSING), NA_real_, VALUE)
-  ) %>% 
-  
-  dplyr::mutate(
-    
-    YRS_FROM_MODE  = abs(DATAYR - MODEYR),
-    YRS_FROM_GIIYR = abs(DATAYR - ref_yr),
-    
-    NEW      = dplyr::if_else(DATAYR >= MODEYR & is.na(OUTDATED_MISSING), 1, NA_real_),
-    OUTDATED = dplyr::if_else(DATAYR <  MODEYR & is.na(OUTDATED_MISSING), 1, NA_real_),
-    
-    OUTDATED_1_4y = dplyr::if_else(OUTDATED == 1 & dplyr::between(YRS_FROM_GIIYR, 1, 4),  1, NA_real_),
-    OUTDATED_5_9y = dplyr::if_else(OUTDATED == 1 & dplyr::between(YRS_FROM_GIIYR, 5, 9),  1, NA_real_),
-    OUTDATED_10y  = dplyr::if_else(OUTDATED == 1 & dplyr::between(YRS_FROM_GIIYR, 10, 11), 1, NA_real_),
-    
-    MISSING  = dplyr::if_else(is.na(VALUE) & CODE != "UtilModOrig", 1, NA_real_),
-    EXCLUDED = dplyr::if_else(is.na(VALUE) & CODE == "UtilModOrig", 1, NA_real_),
-    
-    STATUS = dplyr::case_when(
-      NEW      == 1 ~ "NEW",
-      OUTDATED == 1 ~ "OUTDATED",
-      MISSING  == 1 ~ "MISSING",
-      EXCLUDED == 1 ~ "EXCLUDED"
-    )
-  ) %>% 
-  dplyr::left_join(source_info, by = c("GIIYR", "CODE")) %>% 
-  dplyr::relocate(ECONOMY_NAME, .before = ISO3) %>% 
-  dplyr::arrange(ISO3)
+              dplyr::mutate(SUBINDEX_NAME = dplyr::if_else(SUBINDEX == "IN", "Inputs", "Outputs"),
+                            
+                            ### GII model economies from previous year
+                            GIIECON_PY       = dplyr::if_else(ISO3 %in% giiecon_py, 1, NA_real_)
+                            ) %>% 
+              
+              dplyr::left_join(pillar_name, by = "PILLAR") %>% 
+              dplyr::left_join(subpillar_name, by = "SUBPILLAR") %>% 
+              
+              dplyr::left_join(result, by = c("GIIYR", "CODE", "ISO3")) %>% 
+              
+              dplyr::left_join(e, by = "ISO3") %>% 
+              
+              dplyr::mutate(
+                OUTDATED_MISSING = dplyr::if_else(!is.na(DATAYR) & DATAYR < cutoff_yr, 1, NA_real_),
+                VALUE            = dplyr::if_else(!is.na(OUTDATED_MISSING), NA_real_, VALUE)
+              ) %>% 
+              
+              dplyr::mutate(
+                
+                YRS_FROM_MODE  = abs(DATAYR - MODEYR),
+                YRS_FROM_GIIYR = abs(DATAYR - ref_yr),
+                
+                NEW      = dplyr::if_else(DATAYR >= MODEYR & is.na(OUTDATED_MISSING), 1, NA_real_),
+                OUTDATED = dplyr::if_else(DATAYR <  MODEYR & is.na(OUTDATED_MISSING), 1, NA_real_),
+                
+                OUTDATED_1_4y = dplyr::if_else(OUTDATED == 1 & dplyr::between(YRS_FROM_GIIYR, 1, 4),  1, NA_real_),
+                OUTDATED_5_9y = dplyr::if_else(OUTDATED == 1 & dplyr::between(YRS_FROM_GIIYR, 5, 9),  1, NA_real_),
+                OUTDATED_10y  = dplyr::if_else(OUTDATED == 1 & dplyr::between(YRS_FROM_GIIYR, 10, 11), 1, NA_real_),
+                
+                MISSING  = dplyr::if_else(is.na(VALUE) & CODE != "UtilModOrig", 1, NA_real_),
+                EXCLUDED = dplyr::if_else(is.na(VALUE) & CODE == "UtilModOrig", 1, NA_real_),
+                
+                STATUS = dplyr::case_when(
+                  NEW      == 1 ~ "NEW",
+                  OUTDATED == 1 ~ "OUTDATED",
+                  MISSING  == 1 ~ "MISSING",
+                  EXCLUDED == 1 ~ "EXCLUDED"
+                )
+              ) %>% 
+              dplyr::left_join(source_info, by = c("GIIYR", "CODE")) %>% 
+              dplyr::relocate(ECONOMY_NAME, .before = ISO3) %>% 
+              dplyr::arrange(ISO3)
   
 indicator.summary <- indicator %>%
                       dplyr::group_by(ISO3) %>%
@@ -388,31 +402,50 @@ pillar <- indicator %>%
 # Final
 ```{r}
 
+### adding Arab States indicator
+arab <- c("DZA","EGY","LBY","MAR","SDN","TUN","BHR","IRQ","JOR","KWT","LBN","OMN",
+          "PSE","QAT","SAU","SYR","ARE","YEM","DJI","MRT")  # add "COM","SOM" for LAS
+
 track_cutoff <- 0.40  ### only tracking 40% or more
 
 indicator_counts  <- indicator.summary %>% 
                       dplyr::left_join(input_indicator.summary, by="ISO3") %>% 
                       dplyr::left_join(output_indicator.summary, by="ISO3") %>% 
                       dplyr::left_join(pillar, by="ISO3") %>% 
-                      dplyr::mutate(GIIECON=dplyr::if_else(ISO3 %in% giiecon,1,NA_real_),
+  
+                      ### GII economies flags
+                      dplyr::mutate(GIIECON_PY=dplyr::if_else(ISO3 %in% giiecon_py,1,NA_real_),
+                                    GIIECON_HIST=dplyr::if_else(ISO3 %in% gii_econ_hist,1,NA_real_),
                                     GIIYR=giiyr) %>% 
+  
                       dplyr::left_join(e,by="ISO3") %>%
+  
                       dplyr::relocate(c(GIIYR,ECONOMY_NAME),.before=ISO3) %>% 
                       distinct() %>% 
   
                       dplyr::mutate(S_IN_REPORTED  = round(100*IN_REPORTED/IN_INDICATORS,1),
                                     S_OUT_REPORTED = round(100*OUT_REPORTED/OUT_INDICATORS,1),
-                                    TRACK = (IN_REPORTED/IN_INDICATORS >= track_cutoff &
-                                             OUT_REPORTED/OUT_INDICATORS >= track_cutoff) |
-                                            GIIECON %in% 1) %>% 
+                                    GIIECON_TRACK = (dplyr::coalesce(
+                                                                      IN_REPORTED/IN_INDICATORS >= track_cutoff &
+                                                                      OUT_REPORTED/OUT_INDICATORS >= track_cutoff, FALSE) |
+                                                    GIIECON_HIST %in% 1)) %>% 
                       dplyr::relocate(c(S_IN_REPORTED,S_OUT_REPORTED),.after=OUT_MISSING)
 
 
+full_gii_iso3_tracking <- indicator_counts %>% filter(GIIECON_TRACK==TRUE) %>% pull(ISO3)
+
 indicator_status  <- indicator %>% 
-                      dplyr::mutate(GIIECON=dplyr::if_else(ISO3 %in% giiecon,1,NA_real_)) %>%
-                      dplyr::select(GIIYR,ISO3,SUBINDEX_NAME,PILLAR_NAME,
-                                    SUBPILLAR,INDICATOR,NAME,DATAYR,MODEYR,
-                                    STATUS,SOURCE,GIIECON) %>% 
+  
+                      dplyr::mutate(GIIECON_PY=dplyr::if_else(ISO3 %in% giiecon_py,1,NA_real_),
+                                    GIIECON_HIST=dplyr::if_else(ISO3 %in% gii_econ_hist,1,NA_real_),
+                                    GIIECON_TRACK=dplyr::if_else(ISO3 %in% full_gii_iso3_tracking,1,NA_real_),
+                                    # ARAB=dplyr::if_else(ISO3 %in% arab,    1, NA_real_)
+                                    ) %>%
+                    
+                      dplyr::select(GIIYR,ECONOMY_NAME,ISO3,SUBINDEX_NAME,PILLAR_NAME,
+                                    SUBPILLAR,INDICATOR,CODE,NAME,DATAYR,MODEYR,
+                                    STATUS,SOURCE,GIIECON_PY,GIIECON_HIST,GIIECON_TRACK,#ARAB,
+                                    SUBREG_UN,INTREG_UN) %>% 
                       distinct()
 
 ```
@@ -420,17 +453,27 @@ indicator_status  <- indicator %>%
 
 ```{r}
 ### Set tracking flag in GII economy table
-economies_tracked <- indicator_counts %>% filter(TRACK==1) %>% distinct(ISO3)
-iso_list <- paste(DBI::dbQuoteString(con, economies_tracked$ISO3), collapse = ",")
-DBI::dbExecute(con, "UPDATE gii.economy_id SET GIIECON = NULL;")
-DBI::dbExecute(con, paste0("UPDATE gii.economy_id SET GIIECON = 1 WHERE ISO3 IN (", iso_list, ");"))
+gii_economies_tracked <- indicator_counts %>% filter(GIIECON_TRACK==1) %>% distinct(ISO3)
+# iso_list <- paste(DBI::dbQuoteString(con, gii_economies_tracked$ISO3), collapse = ",")
+# DBI::dbExecute(con, "UPDATE gii.economy_id SET GIIECON = NULL;")
+# DBI::dbExecute(con, paste0("UPDATE gii.economy_id SET GIIECON = 1 WHERE ISO3 IN (", iso_list, ");"))
 
+ 
 # DBI::dbExecute(con, "SET SESSION system_versioning_alter_history = 'KEEP';")
-# 
-# DBI::dbExecute(con, "ALTER TABLE gii.economy_id
-#                      MODIFY COLUMN `GIIECON` tinyint(1) DEFAULT NULL
-#                      COMMENT 'Economies tracked for the GII: 1 = at least 40% of indicators reported on both the Input and Output sides; NULL otherwise';")
-# 
+# # 
+# DBI::dbExecute(con, "
+#   ALTER TABLE gii.economy_id
+#   MODIFY COLUMN `GIIECON` TINYINT(1) DEFAULT NULL
+#   COMMENT 'Economies tracked for the GII: 1 = at least 40% of indicators reported on both the Input and Output sides, or ever included in the GII; NULL otherwise'
+# ")
+
+# #### to change column name:
+# DBI::dbExecute(con, "
+#   ALTER TABLE gii.economy_id
+#   CHANGE COLUMN `GIIECON` `GIIECON_TRACK` TINYINT(1) DEFAULT NULL
+#   COMMENT 'Economies tracked for the GII: 1 = at least 40% of indicators reported on both the Input and Output sides, or ever included in the GII; NULL otherwise'
+# ")
+
 # DBI::dbExecute(con, "SET SESSION system_versioning_alter_history = 'ERROR';")
 
 ```
@@ -479,16 +522,18 @@ output_total <- nrow(output_count)
 min_output_total <- round(output_total*.66)
 
 very_outdated_data <- indicator %>% 
-                      filter(GIIECON==1, DATAYR==ref_yr-10)
+                      filter(GIIECON_PY==1, DATAYR==ref_yr-10)
 
 very_outdated_data_beyond <- indicator %>% 
-                              filter(GIIECON==1, DATAYR<ref_yr-10)
+                              filter(GIIECON_PY==1, DATAYR<ref_yr-10)
 
-write.csv(indicator, file.path(fs::path_home_r("GII/2027/Retreat"), "indicator.csv"))
-write.csv(indicator_status, file.path(fs::path_home_r("GII/2027/Retreat"), "indicator_status.csv"))
-write.csv(indicator_counts, file.path(fs::path_home_r("GII/2027/Retreat"), "indicator_counts.csv"))
-write.csv(very_outdated_data, file.path(fs::path_home_r("GII/2027/Retreat"), "very_outdated_data.csv"))
-write.csv(very_outdated_data_beyond, file.path(fs::path_home_r("GII/2027/Retreat"), "very_outdated_data_beyond.csv"))
+
+# readr::write_csv(indicator,file.path(fs::path_home_r("GII/2027/Retreat"), "indicator.csv"),na = "")
+# readr::write_csv(indicator_status,file.path(fs::path_home_r("GII/2027/Retreat"), "indicator_status.csv"),na = "")
+# readr::write_csv(indicator_counts,file.path(fs::path_home_r("GII/2027/Retreat"), "indicator_counts.csv"),na = "")
+# readr::write_csv(very_outdated_data,file.path(fs::path_home_r("GII/2027/Retreat"), "very_outdated_data.csv"),na = "")
+# readr::write_csv(very_outdated_data_beyond,file.path(fs::path_home_r("GII/2027/Retreat"), "very_outdated_data_beyond.csv"),na = "")
+
 ```
 
 
